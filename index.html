@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Video Annotator</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <h1>Video Annotator</h1>
+    <div class="topbar-actions">
+      <button id="btnOpenFolder" class="primary">📁 Open folder</button>
+      <!-- Fallback for browsers without the File System Access API -->
+      <input id="folderInput" type="file" webkitdirectory directory multiple hidden />
+      <button id="btnImport" title="Load previously exported CSV">Import CSV</button>
+      <input id="csvInput" type="file" accept=".csv,text/csv" hidden />
+      <label class="check" title="Write times as HH:MM:SS.mmm instead of HH:MM:SS">
+        <input id="chkMillis" type="checkbox" /> ms precision
+      </label>
+      <button id="btnExport" class="primary">⬇ Export CSV</button>
+    </div>
+  </header>
+
+  <main class="layout">
+    <!-- Left: video list -->
+    <aside class="panel sidebar">
+      <div class="panel-head">
+        <span id="folderName">No folder loaded</span>
+        <span id="videoCount" class="muted"></span>
+      </div>
+      <input id="filter" type="search" placeholder="Filter videos…" />
+      <ul id="videoList" class="video-list"></ul>
+    </aside>
+
+    <!-- Center: player -->
+    <section class="panel center">
+      <div class="video-title" id="videoTitle">Select a video from the list</div>
+      <div class="video-wrap">
+        <video id="video" preload="metadata"></video>
+        <div id="placeholder" class="placeholder">Open a folder, then pick a video</div>
+      </div>
+
+      <!-- Timeline: drag to seek; events drawn as bars -->
+      <div class="timeline-row">
+        <span id="curTime" class="time">00:00:00.000</span>
+        <div id="timeline" class="timeline" tabindex="0">
+          <div id="tlEvents" class="tl-events"></div>
+          <div id="tlPending" class="tl-pending" hidden></div>
+          <div id="tlProgress" class="tl-progress"></div>
+          <div id="tlHandle" class="tl-handle"></div>
+          <div id="tlHover" class="tl-hover" hidden></div>
+        </div>
+        <span id="durTime" class="time">00:00:00.000</span>
+      </div>
+
+      <div class="controls">
+        <div class="group">
+          <button data-skip="-10" title="Back 10s (Shift+←)">⏪ 10s</button>
+          <button data-skip="-1" title="Back 1s (←)">−1s</button>
+          <button data-frame="-1" title="Previous frame (,)">◀|</button>
+          <button id="btnPlay" class="play" title="Play / pause (Space)">▶</button>
+          <button data-frame="1" title="Next frame (.)">|▶</button>
+          <button data-skip="1" title="Forward 1s (→)">+1s</button>
+          <button data-skip="10" title="Forward 10s (Shift+→)">10s ⏩</button>
+        </div>
+        <div class="group speeds" id="speeds">
+          <span class="muted">Speed</span>
+          <button data-rate="0.5">0.5×</button>
+          <button data-rate="1" class="active">1×</button>
+          <button data-rate="2">2×</button>
+          <button data-rate="4">4×</button>
+          <button data-rate="8">8×</button>
+          <button data-rate="16">16×</button>
+        </div>
+      </div>
+
+      <div class="controls mark">
+        <button id="btnStart" class="start" title="Mark event start ([ or S)">⏵ Mark start</button>
+        <span id="pendingInfo" class="pending-info muted">No open event</span>
+        <button id="btnEnd" class="end" title="Mark event end (] or E)">⏹ Mark end</button>
+        <button id="btnCancel" title="Discard pending start (Esc)">Cancel</button>
+      </div>
+    </section>
+
+    <!-- Right: events of current video -->
+    <aside class="panel events">
+      <div class="panel-head">
+        <span>Events</span>
+        <span id="eventCount" class="muted"></span>
+      </div>
+      <div class="table-wrap"><table class="event-table">
+        <thead><tr><th>#</th><th>Start</th><th>End</th><th></th></tr></thead>
+        <tbody id="eventBody"></tbody>
+      </table></div>
+      <div class="hint muted">
+        Click a row's ▶ to jump there. Edit times directly (HH:MM:SS, MM:SS or seconds).
+        ⇤ / ⇥ set start / end to the current playhead.
+      </div>
+      <details class="shortcuts">
+        <summary>Keyboard shortcuts</summary>
+        <ul>
+          <li><kbd>Space</kbd> play / pause</li>
+          <li><kbd>←</kbd>/<kbd>→</kbd> ±1s, <kbd>Shift</kbd> ±10s</li>
+          <li><kbd>,</kbd>/<kbd>.</kbd> previous / next frame</li>
+          <li><kbd>[</kbd> or <kbd>S</kbd> mark start</li>
+          <li><kbd>]</kbd> or <kbd>E</kbd> mark end</li>
+          <li><kbd>Esc</kbd> cancel pending start</li>
+          <li><kbd>-</kbd>/<kbd>=</kbd> slower / faster</li>
+          <li><kbd>N</kbd>/<kbd>P</kbd> next / previous video</li>
+        </ul>
+      </details>
+    </aside>
+  </main>
+
+  <div id="toast" class="toast" hidden></div>
+  <script src="app.js"></script>
+</body>
+</html>
