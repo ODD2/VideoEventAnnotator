@@ -18,21 +18,22 @@
     objectUrl: null,
     annotations: {},       // { videoName: [{ start, end }] }
     pendingStart: null,    // seconds, or null
+    eventsView: 'current', // 'current' | 'all'
+    openGroups: new Set(), // video names whose group is expanded in 'all' view
   };
 
   // ---------- DOM ----------
   const $ = (id) => document.getElementById(id);
   const video = $('video');
-  const timeline = $('timeline');
   const el = {
     list: $('videoList'), filter: $('filter'), folderName: $('folderName'), videoCount: $('videoCount'),
     title: $('videoTitle'), placeholder: $('placeholder'),
     cur: $('curTime'), dur: $('durTime'),
-    tlEvents: $('tlEvents'), tlPending: $('tlPending'), tlProgress: $('tlProgress'),
-    tlHandle: $('tlHandle'), tlHover: $('tlHover'),
+    zoomWidth: $('zoomWidth'), zoomRange: $('zoomRange'),
     play: $('btnPlay'), speeds: $('speeds'),
-    pendingInfo: $('pendingInfo'), eventBody: $('eventBody'), eventCount: $('eventCount'),
-    millis: $('chkMillis'), toast: $('toast'),
+    pendingInfo: $('pendingInfo'), eventsWrap: $('eventsWrap'), eventCount: $('eventCount'),
+    eventsView: $('eventsView'), foldActions: $('foldActions'),
+    toast: $('toast'),
   };
 
   // ---------- time helpers ----------
@@ -61,7 +62,10 @@
   }
 
   // ---------- persistence ----------
-  const storageKey = () => `video-annotator:${state.folder}`;
+  const STORAGE_PREFIX = 'video-annotator:';    // + folder name -> that folder's events
+  const PREF_ZOOM_KEY = 'video-annotator-pref:zoom';
+  const PREF_VIEW_KEY = 'video-annotator-pref:eventsView';
+  const storageKey = () => `${STORAGE_PREFIX}${state.folder}`;
 
   function save() {
     if (!state.folder) return;
@@ -170,6 +174,7 @@
     video.pause();
     video.removeAttribute('src');
     video.load();
+    syncPlayButton(); // load() can drop the queued 'pause' event, so sync explicitly
     if (state.objectUrl) URL.revokeObjectURL(state.objectUrl);
     state.objectUrl = null;
     el.placeholder.hidden = false;
@@ -187,6 +192,7 @@
     const rate = video.playbackRate;
     unloadVideo();
     state.current = i;
+    state.openGroups.add(state.videos[i].name); // expand the current video's group
     const v = state.videos[i];
     el.title.textContent = v.name;
     renderList();
@@ -235,8 +241,10 @@
 
   el.play.addEventListener('click', togglePlay);
   video.addEventListener('click', togglePlay);
-  video.addEventListener('play', () => (el.play.textContent = '❚❚'));
-  video.addEventListener('pause', () => (el.play.textContent = '▶'));
+  function syncPlayButton() {
+    el.play.textContent = video.paused ? '▶' : '❚❚';
+  }
+  ['play', 'pause', 'emptied', 'loadstart', 'ended'].forEach((ev) => video.addEventListener(ev, syncPlayButton));
   video.addEventListener('ratechange', () => {
     el.speeds.querySelectorAll('button').forEach((b) =>
       b.classList.toggle('active', parseFloat(b.dataset.rate) === video.playbackRate));
@@ -249,54 +257,179 @@
   el.speeds.querySelectorAll('button').forEach((b) =>
     b.addEventListener('click', () => setRate(parseFloat(b.dataset.rate))));
 
-  // ---------- timeline (click + drag to seek) ----------
-  const pct = (t) => (video.duration ? (t / video.duration) * 100 : 0);
-  const timeAtX = (clientX) => {
-    const r = timeline.getBoundingClientRect();
-    const f = Math.max(0, Math.min(1, (clientX - r.left) / r.width));
-    return f * (video.duration || 0);
-  };
-
+  // ---------- timebars: full-length overview + zoomed window ----------
+  const TICK_STEPS = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200];
+  let zoomWidth = parseFloat(el.zoomWidth.value); // seconds shown by the zoom bar
   let dragging = false;
   let wasPlaying = false;
-  timeline.addEventListener('pointerdown', (e) => {
-    if (!video.src || !isFinite(video.duration)) return;
-    dragging = true;
-    wasPlaying = !video.paused;
-    video.pause();
-    timeline.setPointerCapture(e.pointerId);
-    seek(timeAtX(e.clientX));
+
+  const duration = () => (isFinite(video.duration) ? video.duration : 0);
+
+  function fmtTick(sec) {
+    const s = Math.round(sec);
+    const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), ss = s % 60;
+    return h ? `${h}:${pad(m)}:${pad(ss)}` : `${m}:${pad(ss)}`;
+  }
+
+  /**
+   * A draggable time bar showing the range returned by getRange() -> [from, to] seconds.
+   * While dragging, the range is frozen so the bar doesn't scroll under the pointer.
+   */
+  function createTimebar(root, getRange, { ticks = false } = {}) {
+    const mk = (cls, parent = root) => {
+      const d = document.createElement('div');
+      d.className = cls;
+      parent.appendChild(d);
+      return d;
+    };
+    const tickLayer = ticks ? mk('tl-ticks') : null;
+    const windowEl = mk('tl-window');
+    const evLayer = mk('tl-events');
+    const pending = mk('tl-pending');
+    const progress = mk('tl-progress');
+    const handle = mk('tl-handle');
+    const hover = mk('tl-hover');
+    windowEl.hidden = pending.hidden = hover.hidden = true;
+    let evEls = [];
+    let frozen = null;
+    let tickKey = '';
+
+    const range = () => frozen || getRange();
+    const clamp = (p) => Math.max(0, Math.min(100, p));
+    const pos = (t, [a, b]) => (b > a ? ((t - a) / (b - a)) * 100 : 0);
+    const place = (node, s, e, rg) => {
+      const l = clamp(pos(s, rg)), r = clamp(pos(e, rg));
+      node.style.left = `${l}%`;
+      node.style.width = `${r - l}%`;
+    };
+    const timeAtX = (x) => {
+      const r = root.getBoundingClientRect();
+      const [a, b] = range();
+      return a + Math.max(0, Math.min(1, (x - r.left) / r.width)) * (b - a);
+    };
+
+    root.addEventListener('pointerdown', (e) => {
+      if (!video.src || !duration()) return;
+      frozen = getRange();
+      dragging = true;
+      wasPlaying = !video.paused;
+      video.pause();
+      root.setPointerCapture(e.pointerId);
+      seek(timeAtX(e.clientX));
+    });
+    root.addEventListener('pointermove', (e) => {
+      if (!duration()) return;
+      const t = timeAtX(e.clientX);
+      hover.hidden = false;
+      hover.style.left = `${pos(t, range())}%`;
+      hover.textContent = fmt(t);
+      if (frozen) seek(t);
+    });
+    const endDrag = () => {
+      if (!frozen) return;
+      frozen = null;
+      dragging = false;
+      if (wasPlaying) video.play();
+      updateTime();
+    };
+    root.addEventListener('pointerup', endDrag);
+    root.addEventListener('pointercancel', endDrag);
+    root.addEventListener('pointerleave', () => { if (!frozen) hover.hidden = true; });
+
+    function setEvents(evs) {
+      evLayer.innerHTML = '';
+      evEls = evs.map((ev, i) => {
+        const d = mk('tl-ev', evLayer);
+        d.title = `#${i + 1}  ${fmt(ev.start)} → ${fmt(ev.end)}`;
+        return d;
+      });
+      layout();
+    }
+
+    function renderTicks([a, b]) {
+      const key = `${a.toFixed(2)}|${b.toFixed(2)}|${root.clientWidth}`;
+      if (key === tickKey) return;
+      tickKey = key;
+      tickLayer.innerHTML = '';
+      if (b <= a) return;
+      const maxTicks = Math.max(2, Math.floor(root.clientWidth / 70));
+      const step = TICK_STEPS.find((s) => (b - a) / s <= maxTicks) || TICK_STEPS[TICK_STEPS.length - 1];
+      const minor = step / (step % 5 === 0 ? 5 : 2);
+      for (let t = Math.ceil(a / minor) * minor; t <= b + 1e-6; t += minor) {
+        const major = Math.abs(t / step - Math.round(t / step)) < 1e-6;
+        const tk = mk(major ? 'tick major' : 'tick', tickLayer);
+        tk.style.left = `${pos(t, [a, b])}%`;
+        if (major) tk.dataset.label = fmtTick(t);
+      }
+    }
+
+    function layout() {
+      const rg = range();
+      const t = video.currentTime || 0;
+      const p = clamp(pos(t, rg));
+      handle.style.left = `${p}%`;
+      progress.style.width = `${p}%`;
+      const evs = currentEvents();
+      evEls.forEach((d, i) => {
+        const ev = evs[i];
+        if (!ev) return;
+        d.hidden = ev.end < rg[0] || ev.start > rg[1];
+        place(d, ev.start, ev.end, rg);
+        d.classList.toggle('active', t >= ev.start && t <= ev.end);
+      });
+      const ps = state.pendingStart;
+      pending.hidden = ps === null;
+      if (ps !== null) place(pending, Math.min(ps, t), Math.max(ps, t), rg);
+      if (tickLayer) renderTicks(rg);
+    }
+
+    return { setEvents, layout, range, windowEl, place };
+  }
+
+  // Zoom window: centred on the playhead, clamped to the video bounds.
+  function zoomRangeNow() {
+    const d = duration();
+    const w = Math.min(zoomWidth, d);
+    const a = Math.max(0, Math.min(d - w, (video.currentTime || 0) - w / 2));
+    return [a, a + w];
+  }
+
+  const overview = createTimebar($('timeline'), () => [0, duration()]);
+  const zoomBar = createTimebar($('zoomline'), zoomRangeNow, { ticks: true });
+
+  el.zoomWidth.addEventListener('change', () => {
+    zoomWidth = parseFloat(el.zoomWidth.value);
+    el.zoomWidth.blur(); // give keyboard shortcuts back
+    try { localStorage.setItem(PREF_ZOOM_KEY, el.zoomWidth.value); } catch { /* ignore */ }
+    updateTime();
   });
-  timeline.addEventListener('pointermove', (e) => {
-    if (!isFinite(video.duration)) return;
-    const t = timeAtX(e.clientX);
-    el.tlHover.hidden = false;
-    el.tlHover.style.left = `${pct(t)}%`;
-    el.tlHover.textContent = fmt(t);
-    if (dragging) seek(t);
-  });
-  const endDrag = () => {
-    if (!dragging) return;
-    dragging = false;
-    if (wasPlaying) video.play();
-  };
-  timeline.addEventListener('pointerup', endDrag);
-  timeline.addEventListener('pointercancel', endDrag);
-  timeline.addEventListener('pointerleave', () => { if (!dragging) el.tlHover.hidden = true; });
+  try {
+    const z = localStorage.getItem(PREF_ZOOM_KEY);
+    if (z && [...el.zoomWidth.options].some((o) => o.value === z)) {
+      el.zoomWidth.value = z;
+      zoomWidth = parseFloat(z);
+    }
+  } catch { /* ignore */ }
 
   function updateTime() {
     const t = video.currentTime || 0;
-    const d = isFinite(video.duration) ? video.duration : 0;
+    const d = duration();
     el.cur.textContent = fmt(t);
     el.dur.textContent = fmt(d);
-    el.tlHandle.style.left = `${pct(t)}%`;
-    el.tlProgress.style.width = `${pct(t)}%`;
+    overview.layout();
+    zoomBar.layout();
+    // outline the zoomed window on the overview bar
+    const [a, b] = zoomBar.range();
+    overview.windowEl.hidden = !(d > 0 && b - a < d);
+    if (!overview.windowEl.hidden) overview.place(overview.windowEl, a, b, [0, d]);
+    el.zoomRange.textContent = d ? `${fmt(a, false)}\n${fmt(b, false)}` : '';
     renderPending();
     highlightActive(t);
   }
   video.addEventListener('timeupdate', updateTime);
   video.addEventListener('seeked', updateTime);
   video.addEventListener('loadedmetadata', () => { updateTime(); renderTimelineEvents(); });
+  window.addEventListener('resize', updateTime);
   // smoother handle movement than timeupdate (~4Hz) alone
   (function tick() {
     if (!video.paused && !dragging) updateTime();
@@ -351,104 +484,186 @@
 
   function renderPending() {
     const p = state.pendingStart;
-    if (p === null) {
-      el.tlPending.hidden = true;
-      el.pendingInfo.textContent = 'No open event';
-      el.pendingInfo.classList.remove('open');
-      return;
-    }
-    const t = video.currentTime;
-    const a = Math.min(p, t), b = Math.max(p, t);
-    el.tlPending.hidden = false;
-    el.tlPending.style.left = `${pct(a)}%`;
-    el.tlPending.style.width = `${pct(b) - pct(a)}%`;
-    el.pendingInfo.textContent = `Open: ${fmt(p)} → …`;
-    el.pendingInfo.classList.add('open');
+    el.pendingInfo.textContent = p === null ? 'No open event' : `Open: ${fmt(p)} → …`;
+    el.pendingInfo.classList.toggle('open', p !== null);
+    overview.layout();
+    zoomBar.layout();
   }
 
   function renderTimelineEvents() {
-    el.tlEvents.innerHTML = '';
-    currentEvents().forEach((ev, i) => {
-      const d = document.createElement('div');
-      d.className = 'tl-ev';
-      d.dataset.idx = i;
-      d.style.left = `${pct(ev.start)}%`;
-      d.style.width = `${pct(ev.end) - pct(ev.start)}%`;
-      d.title = `#${i + 1}  ${fmt(ev.start)} → ${fmt(ev.end)}`;
-      el.tlEvents.appendChild(d);
-    });
+    const evs = currentEvents();
+    overview.setEvents(evs);
+    zoomBar.setEvents(evs);
     highlightActive(video.currentTime);
   }
 
   function highlightActive(t) {
-    const evs = currentEvents();
-    el.tlEvents.querySelectorAll('.tl-ev').forEach((d) => {
-      const ev = evs[d.dataset.idx];
-      d.classList.toggle('active', !!ev && t >= ev.start && t <= ev.end);
+    const cur = currentName();
+    el.eventsWrap.querySelectorAll('tr[data-video]').forEach((tr) => {
+      const ev = tr._ev;
+      tr.classList.toggle('active', tr.dataset.video === cur && t >= ev.start && t <= ev.end);
     });
-    el.eventBody.querySelectorAll('tr').forEach((tr) => {
-      const ev = evs[tr.dataset.idx];
-      tr.classList.toggle('active', !!ev && t >= ev.start && t <= ev.end);
+  }
+
+  const byName = (a, b) => a.localeCompare(b, undefined, { numeric: true });
+
+  /** Play an event, loading its video first if it isn't the current one. */
+  async function playAt(name, t) {
+    const idx = state.videos.findIndex((v) => v.name === name);
+    if (idx < 0) return toast(`${name} is not in the open folder`);
+    if (idx !== state.current) {
+      await selectVideo(idx);
+      if (state.current !== idx || !video.src) return;
+      if (video.readyState < 1) {
+        await new Promise((r) => video.addEventListener('loadedmetadata', r, { once: true }));
+      }
+    }
+    seek(t);
+    video.play();
+  }
+
+  function buildRow(name, ev, i) {
+    const isCur = name === currentName();
+    const tr = document.createElement('tr');
+    tr.dataset.video = name;
+    tr._ev = ev;
+    const dis = isCur ? '' : 'disabled title="Only for the current video"';
+    tr.innerHTML = `
+      <td>${i + 1}</td>
+      <td><input class="t" data-k="start" value="${fmt(ev.start)}" /></td>
+      <td><input class="t" data-k="end" value="${fmt(ev.end)}" /></td>
+      <td class="row-btns">
+        <button data-a="go" title="Play from start">▶</button>
+        <button data-a="setStart" ${dis || 'title="Set start to current time"'}>⇤</button>
+        <button data-a="setEnd" ${dis || 'title="Set end to current time"'}>⇥</button>
+        <button data-a="del" title="Delete">✕</button>
+      </td>`;
+    tr.querySelectorAll('input.t').forEach((inp) => {
+      inp.addEventListener('change', () => {
+        const v = parseTime(inp.value);
+        if (isNaN(v)) { inp.classList.add('bad'); return toast('Invalid time'); }
+        updateEvent(name, ev, inp.dataset.k, v);
+      });
+      inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') inp.blur(); });
     });
+    tr.querySelector('[data-a=go]').addEventListener('click', () => playAt(name, ev.start));
+    tr.querySelector('[data-a=setStart]').addEventListener('click', () => updateEvent(name, ev, 'start', video.currentTime));
+    tr.querySelector('[data-a=setEnd]').addEventListener('click', () => updateEvent(name, ev, 'end', video.currentTime));
+    tr.querySelector('[data-a=del]').addEventListener('click', () => {
+      const list = state.annotations[name] || [];
+      list.splice(list.indexOf(ev), 1);
+      save(); renderEvents(); renderList();
+    });
+    return tr;
+  }
+
+  function buildTable(name, evs) {
+    const table = document.createElement('table');
+    table.className = 'event-table';
+    table.innerHTML = '<thead><tr><th>#</th><th>Start</th><th>End</th><th></th></tr></thead>';
+    const body = document.createElement('tbody');
+    evs.forEach((ev, i) => body.appendChild(buildRow(name, ev, i)));
+    table.appendChild(body);
+    return table;
+  }
+
+  function emptyNote(text) {
+    const p = document.createElement('p');
+    p.className = 'empty muted';
+    p.textContent = text;
+    return p;
   }
 
   function renderEvents() {
-    const evs = currentEvents();
-    el.eventBody.innerHTML = '';
-    el.eventCount.textContent = currentName() ? `${evs.length}` : '';
-    evs.forEach((ev, i) => {
-      const tr = document.createElement('tr');
-      tr.dataset.idx = i;
-      tr.innerHTML = `
-        <td>${i + 1}</td>
-        <td><input class="t" data-k="start" value="${fmt(ev.start)}" /></td>
-        <td><input class="t" data-k="end" value="${fmt(ev.end)}" /></td>
-        <td class="row-btns">
-          <button data-a="go" title="Jump to start">▶</button>
-          <button data-a="setStart" title="Set start to current time">⇤</button>
-          <button data-a="setEnd" title="Set end to current time">⇥</button>
-          <button data-a="del" title="Delete">✕</button>
-        </td>`;
-      tr.querySelectorAll('input.t').forEach((inp) => {
-        inp.addEventListener('change', () => {
-          const v = parseTime(inp.value);
-          if (isNaN(v)) { inp.classList.add('bad'); return toast('Invalid time'); }
-          updateEvent(ev, inp.dataset.k, v);
+    const wrap = el.eventsWrap;
+    const scroll = wrap.scrollTop;
+    wrap.innerHTML = '';
+    const all = state.eventsView === 'all';
+    el.foldActions.hidden = !all;
+
+    if (!all) {
+      const name = currentName();
+      const evs = currentEvents();
+      el.eventCount.textContent = name ? `(${evs.length})` : '';
+      if (name && evs.length) wrap.appendChild(buildTable(name, evs));
+      else if (name) wrap.appendChild(emptyNote('No events for this video yet.'));
+    } else {
+      const names = Object.keys(state.annotations).filter((n) => state.annotations[n].length).sort(byName);
+      const total = names.reduce((n, k) => n + state.annotations[k].length, 0);
+      el.eventCount.textContent = `(${total} in ${names.length} video${names.length === 1 ? '' : 's'})`;
+      if (!names.length) wrap.appendChild(emptyNote('No events in this folder yet.'));
+      names.forEach((name) => {
+        const evs = state.annotations[name];
+        const det = document.createElement('details');
+        det.className = 'ev-group' + (name === currentName() ? ' current' : '');
+        det.open = state.openGroups.has(name);
+        const sum = document.createElement('summary');
+        const label = document.createElement('span');
+        label.className = 'g-name';
+        label.textContent = name;
+        label.title = name;
+        const badge = document.createElement('span');
+        badge.className = 'badge';
+        badge.textContent = evs.length;
+        sum.append(label, badge);
+        const idx = state.videos.findIndex((v) => v.name === name);
+        if (idx >= 0 && name !== currentName()) {
+          const open = document.createElement('button');
+          open.className = 'g-open';
+          open.textContent = 'Open';
+          open.title = 'Load this video';
+          open.addEventListener('click', (e) => { e.preventDefault(); selectVideo(idx); });
+          sum.appendChild(open);
+        }
+        det.appendChild(sum);
+        det.appendChild(buildTable(name, evs));
+        det.addEventListener('toggle', () => {
+          if (det.open) state.openGroups.add(name); else state.openGroups.delete(name);
         });
-        inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') inp.blur(); });
+        wrap.appendChild(det);
       });
-      tr.querySelector('[data-a=go]').addEventListener('click', () => seek(ev.start));
-      tr.querySelector('[data-a=setStart]').addEventListener('click', () => updateEvent(ev, 'start', video.currentTime));
-      tr.querySelector('[data-a=setEnd]').addEventListener('click', () => updateEvent(ev, 'end', video.currentTime));
-      tr.querySelector('[data-a=del]').addEventListener('click', () => {
-        evs.splice(evs.indexOf(ev), 1);
-        save(); renderEvents(); renderList();
-      });
-      el.eventBody.appendChild(tr);
-    });
+    }
+    wrap.scrollTop = scroll;
     renderTimelineEvents();
   }
 
-  function updateEvent(ev, key, value) {
-    if (isFinite(video.duration)) value = Math.min(value, video.duration);
+  function updateEvent(name, ev, key, value) {
+    if (name === currentName() && isFinite(video.duration)) value = Math.min(value, video.duration);
     ev[key] = Math.max(0, value);
     if (ev.end < ev.start) [ev.start, ev.end] = [ev.end, ev.start];
-    sortEvents();
+    (state.annotations[name] || []).sort((a, b) => a.start - b.start || a.end - b.end);
     save();
     renderEvents();
   }
+
+  function setEventsView(view) {
+    state.eventsView = view;
+    el.eventsView.querySelectorAll('button').forEach((b) => b.classList.toggle('active', b.dataset.view === view));
+    try { localStorage.setItem(PREF_VIEW_KEY, view); } catch { /* ignore */ }
+    renderEvents();
+  }
+  el.eventsView.querySelectorAll('button').forEach((b) =>
+    b.addEventListener('click', () => setEventsView(b.dataset.view)));
+  el.foldActions.querySelectorAll('button').forEach((b) =>
+    b.addEventListener('click', () => {
+      const open = b.dataset.fold === 'open';
+      el.eventsWrap.querySelectorAll('details.ev-group').forEach((d) => (d.open = open));
+    }));
+  try {
+    const v = localStorage.getItem(PREF_VIEW_KEY);
+    if (v === 'all' || v === 'current') setEventsView(v);
+  } catch { /* ignore */ }
 
   // ---------- CSV export / import ----------
   // Video names are always double-quoted; embedded quotes are escaped as "".
   const csvField = (s) => `"${s.replace(/"/g, '""')}"`;
 
   function exportCsv() {
-    const millis = el.millis.checked;
     const lines = [];
     const names = Object.keys(state.annotations).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
     for (const name of names) {
       const evs = [...state.annotations[name]].sort((a, b) => a.start - b.start);
-      for (const ev of evs) lines.push(`${csvField(name)},${fmt(ev.start, millis)},${fmt(ev.end, millis)}`);
+      for (const ev of evs) lines.push(`${csvField(name)},${fmt(ev.start, false)},${fmt(ev.end, false)}`);
     }
     if (!lines.length) return toast('No events to export');
     const header = '"video_name","beg_at","end_at"';
@@ -500,7 +715,36 @@
   }
 
   $('btnOpenFolder').addEventListener('click', openFolder);
+  /** Delete every folder's saved events from localStorage (after confirmation). */
+  function clearAllEvents() {
+    const keys = [];
+    let count = 0;
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (!k.startsWith(STORAGE_PREFIX)) continue;
+      keys.push(k);
+      try { Object.values(JSON.parse(localStorage.getItem(k)) || {}).forEach((l) => (count += l.length)); }
+      catch { /* corrupt entry: still remove it */ }
+    }
+    if (!count) {
+      keys.forEach((k) => localStorage.removeItem(k));
+      return toast('No saved events to clear');
+    }
+    const folders = keys.length;
+    if (!confirm(`Delete all ${count} saved event${count === 1 ? '' : 's'} ` +
+      `(${folders} folder${folders === 1 ? '' : 's'}) from this browser?\n\n` +
+      'This cannot be undone. Export a CSV first if you need them.')) return;
+    keys.forEach((k) => localStorage.removeItem(k));
+    state.annotations = {};
+    state.pendingStart = null;
+    renderList();
+    renderEvents();
+    updateTime();
+    toast('All saved events cleared');
+  }
+
   $('btnExport').addEventListener('click', exportCsv);
+  $('btnClear').addEventListener('click', clearAllEvents);
   $('btnImport').addEventListener('click', () => $('csvInput').click());
   $('csvInput').addEventListener('change', (e) => {
     if (e.target.files[0]) importCsv(e.target.files[0]);
@@ -510,7 +754,7 @@
   // ---------- keyboard shortcuts ----------
   document.addEventListener('keydown', (e) => {
     const tag = e.target.tagName;
-    if ((tag === 'INPUT' && e.target.type !== 'checkbox') || tag === 'TEXTAREA') return;
+    if ((tag === 'INPUT' && e.target.type !== 'checkbox') || tag === 'TEXTAREA' || tag === 'SELECT') return;
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     const k = e.key;
     const handled = () => e.preventDefault();

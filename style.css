@@ -14,6 +14,12 @@
 
 * { box-sizing: border-box; }
 
+/* No text caret / selection on non-editable UI (buttons, bars, labels) */
+body { caret-color: transparent; }
+input, textarea, select, [contenteditable] { caret-color: auto; }
+button, .timeline, .time, .controls, .panel-head, .video-list { user-select: none; -webkit-user-select: none; }
+button:focus:not(:focus-visible) { outline: none; }
+
 html, body {
   margin: 0;
   height: 100%;
@@ -34,6 +40,8 @@ button {
 }
 button:hover { border-color: var(--accent); }
 button:disabled { opacity: .4; cursor: not-allowed; }
+button.danger { color: #ff8a84; }
+button.danger:hover { border-color: var(--end); }
 button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
 button.active { background: var(--accent); border-color: var(--accent); color: #fff; }
 
@@ -60,7 +68,6 @@ input[type="search"], input.t {
 }
 .topbar h1 { font-size: 16px; margin: 0; }
 .topbar-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-.check { display: flex; align-items: center; gap: 4px; color: var(--muted); cursor: pointer; }
 
 /* ---------- layout ---------- */
 .layout {
@@ -167,6 +174,48 @@ video { width: 100%; height: 100%; object-fit: contain; display: block; }
   background: repeating-linear-gradient(45deg, rgba(47,177,112,.35) 0 6px, rgba(47,177,112,.15) 6px 12px);
   border-left: 2px solid var(--start);
 }
+.tl-window {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background: rgba(255, 255, 255, 0.07);
+  border: 1px solid rgba(255, 255, 255, 0.45);
+  border-radius: 3px;
+  pointer-events: none;
+}
+
+/* zoom bar: same size as the overview, with a tick ruler drawn underneath the events */
+.tl-ticks { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
+.tick {
+  position: absolute;
+  bottom: 0;
+  height: 4px;
+  width: 1px;
+  background: rgba(255, 255, 255, 0.25);
+}
+.tick.major { height: 100%; background: rgba(255, 255, 255, 0.16); }
+.tick.major::after {
+  content: attr(data-label);
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  font-size: 10px;
+  line-height: 1;
+  font-family: ui-monospace, Menlo, Consolas, monospace;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.zoom-label { display: flex; flex-direction: column; align-items: center; gap: 2px; font-size: 11px; color: var(--muted); }
+.zoom-label select {
+  background: var(--panel-2);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  font: inherit;
+  font-size: 12px;
+}
+.zoom-range { font-size: 11px; white-space: pre; color: var(--muted); }
+
 .tl-progress {
   background: rgba(79, 140, 255, 0.18);
   pointer-events: none;
@@ -233,6 +282,37 @@ button.end { background: var(--end); border-color: var(--end); color: #fff; font
 .row-btns { display: flex; gap: 2px; }
 .row-btns button { padding: 2px 5px; font-size: 12px; }
 .hint { font-size: 12px; }
+.empty { margin: 8px 4px; font-size: 13px; }
+
+/* view toggle (This video / All videos) */
+.seg { display: flex; }
+.seg button { padding: 3px 8px; font-size: 12px; font-weight: 500; border-radius: 0; }
+.seg button:first-child { border-radius: 6px 0 0 6px; }
+.seg button:last-child { border-radius: 0 6px 6px 0; border-left: none; }
+.panel-head { align-items: center; }
+
+.fold-actions { display: flex; gap: 4px; }
+.fold-actions button { padding: 2px 8px; font-size: 12px; }
+
+/* folding groups in the All videos view */
+.ev-group { border: 1px solid var(--border); border-radius: 6px; margin-bottom: 6px; }
+.ev-group > summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+}
+.ev-group > summary::-webkit-details-marker { display: none; }
+.ev-group > summary::before { content: "▸"; color: var(--muted); width: 10px; }
+.ev-group[open] > summary::before { content: "▾"; }
+.ev-group > summary:hover { background: var(--panel-2); }
+.ev-group.current > summary { color: var(--accent); font-weight: 600; }
+.g-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.g-open { padding: 1px 6px; font-size: 11px; }
+.ev-group .event-table { margin: 0 0 4px; }
 .shortcuts { font-size: 12px; color: var(--muted); }
 .shortcuts ul { margin: 6px 0 0; padding-left: 18px; }
 kbd {

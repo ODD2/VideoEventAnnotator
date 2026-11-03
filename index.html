@@ -14,10 +14,8 @@
       <!-- Fallback for browsers without the File System Access API -->
       <input id="folderInput" type="file" webkitdirectory directory multiple hidden />
       <button id="btnImport" title="Load previously exported CSV">Import CSV</button>
+      <button id="btnClear" class="danger" title="Delete all events saved in this browser, for every folder">🗑 Clear all</button>
       <input id="csvInput" type="file" accept=".csv,text/csv" hidden />
-      <label class="check" title="Write times as HH:MM:SS.mmm instead of HH:MM:SS">
-        <input id="chkMillis" type="checkbox" /> ms precision
-      </label>
       <button id="btnExport" class="primary">⬇ Export CSV</button>
     </div>
   </header>
@@ -41,17 +39,27 @@
         <div id="placeholder" class="placeholder">Open a folder, then pick a video</div>
       </div>
 
-      <!-- Timeline: drag to seek; events drawn as bars -->
+      <!-- Overview timeline: whole video. Drag to seek; events drawn as bars -->
       <div class="timeline-row">
         <span id="curTime" class="time">00:00:00.000</span>
-        <div id="timeline" class="timeline" tabindex="0">
-          <div id="tlEvents" class="tl-events"></div>
-          <div id="tlPending" class="tl-pending" hidden></div>
-          <div id="tlProgress" class="tl-progress"></div>
-          <div id="tlHandle" class="tl-handle"></div>
-          <div id="tlHover" class="tl-hover" hidden></div>
-        </div>
+        <div id="timeline" class="timeline"></div>
         <span id="durTime" class="time">00:00:00.000</span>
+      </div>
+
+      <!-- Zoom timeline: a fixed-width window around the playhead for fine positioning -->
+      <div class="timeline-row">
+        <label class="time zoom-label" title="Width of the zoomed timebar">Zoom
+          <select id="zoomWidth">
+            <option value="30">30 s</option>
+            <option value="60">1 min</option>
+            <option value="120">2 min</option>
+            <option value="300">5 min</option>
+            <option value="600" selected>10 min</option>
+            <option value="1800">30 min</option>
+          </select>
+        </label>
+        <div id="zoomline" class="timeline zoom"></div>
+        <span id="zoomRange" class="time zoom-range"></span>
       </div>
 
       <div class="controls">
@@ -83,19 +91,23 @@
       </div>
     </section>
 
-    <!-- Right: events of current video -->
+    <!-- Right: events of the current video, or of every video in the folder -->
     <aside class="panel events">
       <div class="panel-head">
-        <span>Events</span>
-        <span id="eventCount" class="muted"></span>
+        <span>Events <span id="eventCount" class="muted"></span></span>
+        <div class="seg" id="eventsView" role="group" aria-label="Events shown">
+          <button data-view="current" class="active">This video</button>
+          <button data-view="all">All videos</button>
+        </div>
       </div>
-      <div class="table-wrap"><table class="event-table">
-        <thead><tr><th>#</th><th>Start</th><th>End</th><th></th></tr></thead>
-        <tbody id="eventBody"></tbody>
-      </table></div>
+      <div class="fold-actions" id="foldActions" hidden>
+        <button data-fold="open">Expand all</button>
+        <button data-fold="close">Collapse all</button>
+      </div>
+      <div class="table-wrap" id="eventsWrap"></div>
       <div class="hint muted">
-        Click a row's ▶ to jump there. Edit times directly (HH:MM:SS, MM:SS or seconds).
-        ⇤ / ⇥ set start / end to the current playhead.
+        ▶ plays an event (switching video if needed). Edit times directly (HH:MM:SS, MM:SS or seconds).
+        ⇤ / ⇥ set start / end to the current playhead (current video only).
       </div>
       <details class="shortcuts">
         <summary>Keyboard shortcuts</summary>
