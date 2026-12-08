@@ -2,6 +2,10 @@
  * - Open a folder -> list videos -> pick one -> mark event start/end -> export CSV
  * - CSV line format: {video_name},{start_at},{end_at}   e.g. video.mp4,00:00:10,00:01:00
  * Annotations are auto-saved to localStorage per folder name, so a reload keeps them.
+ *
+ * Annotate mode (internally "clips"): the folder holds clips already cut around cat activity. Each clip gets
+ * { cat: 'yoru'|'asa'|null, pee, poo, notes }; all clips export to one CSV:
+ * video_path,cat,pee,poo,notes
  */
 (() => {
   'use strict';
@@ -9,6 +13,7 @@
   const VIDEO_EXT = /\.(mp4|m4v|webm|mov|ogv|ogg|mkv|avi|mpg|mpeg|3gp)$/i;
   const FRAME = 1 / 30; // frame-step size (seconds); browsers don't expose real fps
   const RATES = [0.25, 0.5, 1, 2, 4, 8, 16];
+  const CATS = ['yoru', 'asa'];
 
   // ---------- state ----------
   const state = {
@@ -20,6 +25,9 @@
     pendingStart: null,    // seconds, or null
     eventsView: 'current', // 'current' | 'all'
     openGroups: new Set(), // video names whose group is expanded in 'all' view
+    mode: 'events',        // 'events' | 'clips'
+    clips: {},             // clips mode: { videoName: { cat, pee, poo, notes } }
+    tagsOpen: true,        // clips mode: show the tag row under annotated clips in the list
   };
 
   // ---------- DOM ----------
@@ -33,6 +41,10 @@
     play: $('btnPlay'), speeds: $('speeds'),
     pendingInfo: $('pendingInfo'), eventsWrap: $('eventsWrap'), eventCount: $('eventCount'),
     eventsView: $('eventsView'), foldActions: $('foldActions'),
+    modeSwitch: $('modeSwitch'),
+    clipProgress: $('clipProgress'), clipEmpty: $('clipEmpty'), clipForm: $('clipForm'),
+    catSeg: $('catSeg'), activity: $('activity'), clipNotes: $('clipNotes'),
+    clipStatus: $('clipStatus'), clipReset: $('clipReset'),
     toast: $('toast'),
   };
 
@@ -65,6 +77,8 @@
   const STORAGE_PREFIX = 'video-annotator:';    // + folder name -> that folder's events
   const PREF_ZOOM_KEY = 'video-annotator-pref:zoom';
   const PREF_VIEW_KEY = 'video-annotator-pref:eventsView';
+  const PREF_MODE_KEY = 'video-annotator-pref:mode';
+  const CLIP_PREFIX = 'video-annotator-clips:'; // + folder name -> that folder's clip labels
   const storageKey = () => `${STORAGE_PREFIX}${state.folder}`;
 
   function save() {
@@ -75,6 +89,16 @@
   function load() {
     try { state.annotations = JSON.parse(localStorage.getItem(storageKey())) || {}; }
     catch { state.annotations = {}; }
+  }
+
+  function saveClips() {
+    if (!state.folder) return;
+    try { localStorage.setItem(CLIP_PREFIX + state.folder, JSON.stringify(state.clips)); } catch { /* ignore */ }
+  }
+
+  function loadClips() {
+    try { state.clips = JSON.parse(localStorage.getItem(CLIP_PREFIX + state.folder)) || {}; }
+    catch { state.clips = {}; }
   }
 
   // ---------- toast ----------
@@ -116,13 +140,11 @@
     const files = [...e.target.files];
     if (!files.length) return;
     const root = (files[0].webkitRelativePath || '').split('/')[0] || 'folder';
+    // strip the root folder from the relative path
+    const relPath = (f) => (f.webkitRelativePath || f.name).split('/').slice(1).join('/') || f.name;
     const videos = files
       .filter((f) => VIDEO_EXT.test(f.name))
-      .map((f) => {
-        // strip the root folder from the relative path
-        const rel = (f.webkitRelativePath || f.name).split('/').slice(1).join('/') || f.name;
-        return { name: rel, getFile: async () => f };
-      });
+      .map((f) => ({ name: relPath(f), getFile: async () => f }));
     setVideos(root, videos);
     e.target.value = '';
   });
@@ -134,19 +156,42 @@
     state.current = -1;
     state.pendingStart = null;
     load();
+    loadClips();
     el.folderName.textContent = folderName;
     el.folderName.title = folderName;
     el.videoCount.textContent = `${videos.length} video${videos.length === 1 ? '' : 's'}`;
     unloadVideo();
     renderList();
     renderEvents();
-    if (!videos.length) toast('No video files found in that folder');
-    else selectVideo(0);
+    renderClip();
+    if (!videos.length) return toast('No video files found in that folder');
+    selectVideo(state.mode === 'clips' ? Math.max(0, nextUnannotated(-1)) : 0);
   }
 
   // ---------- video list ----------
-  function renderList() {
+  /** One line of small tags summarising a clip's annotation, shown under its name in the list. */
+  function buildTags(c) {
+    const row = document.createElement('div');
+    row.className = 'tags';
+    const add = (cls, text, title) => {
+      const t = document.createElement('span');
+      t.className = `tag ${cls}`;
+      t.textContent = text;
+      if (title) t.title = title;
+      row.appendChild(t);
+    };
+    if (c.cat) add('cat', c.cat);
+    else add('no-cat', 'no cat', 'No cat chosen yet');
+    if (c.pee) add('pee', 'pee');
+    if (c.poo) add('poo', 'poo');
+    if (c.notes.trim()) add('notes', 'notes', c.notes);
+    return row;
+  }
+
+  /** keepScroll: leave the list where it is instead of scrolling the selected video into view. */
+  function renderList(keepScroll = false) {
     const q = el.filter.value.trim().toLowerCase();
+    const scroll = el.list.scrollTop;
     el.list.innerHTML = '';
     state.videos.forEach((v, i) => {
       if (q && !v.name.toLowerCase().includes(q)) return;
@@ -157,7 +202,10 @@
       name.textContent = v.name;
       li.appendChild(name);
       const n = (state.annotations[v.name] || []).length;
-      if (n) {
+      if (state.mode === 'clips') {
+        const c = state.clips[v.name];
+        if (c && state.tagsOpen) li.appendChild(buildTags({ ...EMPTY_CLIP, ...c }));
+      } else if (n) {
         const b = document.createElement('span');
         b.className = 'badge';
         b.textContent = n;
@@ -166,9 +214,15 @@
       li.addEventListener('click', () => selectVideo(i));
       el.list.appendChild(li);
     });
-    el.list.querySelector('.selected')?.scrollIntoView({ block: 'nearest' });
+    el.list.scrollTop = scroll;
+    if (!keepScroll) el.list.querySelector('.selected')?.scrollIntoView({ block: 'nearest' });
   }
-  el.filter.addEventListener('input', renderList);
+  el.filter.addEventListener('input', () => renderList());
+  $('tagActions').querySelectorAll('button').forEach((b) =>
+    b.addEventListener('click', () => {
+      state.tagsOpen = b.dataset.tags === 'open';
+      renderList(true);
+    }));
 
   function unloadVideo() {
     video.pause();
@@ -197,6 +251,7 @@
     el.title.textContent = v.name;
     renderList();
     renderEvents();
+    renderClip();
     try {
       const file = await v.getFile();
       if (state.current !== i) return; // user clicked another one meanwhile
@@ -440,11 +495,12 @@
   const currentName = () => state.videos[state.current]?.name;
   const currentEvents = () => {
     const name = currentName();
-    if (!name) return [];
+    if (!name || state.mode === 'clips') return [];
     return (state.annotations[name] ||= []);
   };
 
   function markStart() {
+    if (state.mode === 'clips') return;
     if (!video.src) return toast('Load a video first');
     state.pendingStart = video.currentTime;
     renderPending();
@@ -452,6 +508,7 @@
   }
 
   function markEnd() {
+    if (state.mode === 'clips') return;
     if (!video.src) return toast('Load a video first');
     if (state.pendingStart === null) return toast('Mark a start first');
     let start = state.pendingStart;
@@ -484,7 +541,16 @@
 
   function renderPending() {
     const p = state.pendingStart;
-    el.pendingInfo.textContent = p === null ? 'No open event' : `Open: ${fmt(p)} → …`;
+    const clips = state.mode === 'clips';
+    // Annotate mode keeps the marking row on screen (same layout as Events mode) but disabled for now
+    ['btnStart', 'btnEnd', 'btnCancel'].forEach((id) => {
+      const b = $(id);
+      b.dataset.title ??= b.title; // remember the Events-mode tooltip
+      b.disabled = clips;
+      b.title = clips ? 'Not used in Annotate mode yet' : b.dataset.title;
+    });
+    el.pendingInfo.textContent = clips ? 'Event marking off in Annotate mode'
+      : p === null ? 'No open event' : `Open: ${fmt(p)} → …`;
     el.pendingInfo.classList.toggle('open', p !== null);
     overview.layout();
     zoomBar.layout();
@@ -654,6 +720,151 @@
     if (v === 'all' || v === 'current') setEventsView(v);
   } catch { /* ignore */ }
 
+  // ---------- clips mode ----------
+  const EMPTY_CLIP = { cat: null, pee: false, poo: false, notes: '' };
+
+  function nextUnannotated(from) {
+    const len = state.videos.length;
+    for (let k = 1; k <= len; k++) {
+      const i = (from + k + len) % len;
+      if (!state.clips[state.videos[i].name]) return i;
+    }
+    return -1;
+  }
+
+  function renderClip() {
+    const name = currentName();
+    const total = state.videos.length;
+    const done = state.videos.filter((v) => state.clips[v.name]).length;
+    el.clipProgress.textContent = total ? `${done} / ${total} done` : '';
+    el.clipForm.hidden = !name;
+    el.clipEmpty.hidden = !!name;
+    if (!name) return;
+    const saved = state.clips[name];
+    const c = saved || EMPTY_CLIP;
+    el.catSeg.querySelectorAll('button').forEach((b) => b.classList.toggle('active', b.dataset.cat === c.cat));
+    el.activity.querySelectorAll('button').forEach((b) => {
+      const on = !!c[b.dataset.flag];
+      b.classList.toggle('on', on);
+      b.setAttribute('aria-pressed', on);
+    });
+    if (el.clipNotes.value !== c.notes) el.clipNotes.value = c.notes;
+    el.clipStatus.textContent = !saved ? 'Not annotated yet' : c.cat ? 'Annotated' : 'Annotated, but no cat chosen';
+    el.clipStatus.classList.toggle('warn', !!saved && !c.cat);
+    el.clipReset.disabled = !saved;
+  }
+
+  function updateClip(patch) {
+    const name = currentName();
+    if (!name) return toast('Pick a clip first');
+    const prev = state.clips[name];
+    state.clips[name] = { ...EMPTY_CLIP, ...prev, ...patch };
+    saveClips();
+    renderClip();
+    // typing notes only changes the list when the "notes" tag appears or disappears
+    const notesTagChanged = !!(prev?.notes || '').trim() !== !!state.clips[name].notes.trim();
+    if (!prev || !('notes' in patch) || notesTagChanged) renderList(true);
+  }
+
+  const toggleCat = (cat) => updateClip({ cat: state.clips[currentName()]?.cat === cat ? null : cat });
+  const toggleFlag = (k) => updateClip({ [k]: !state.clips[currentName()]?.[k] });
+
+  el.catSeg.querySelectorAll('button').forEach((b) => b.addEventListener('click', () => toggleCat(b.dataset.cat)));
+  el.activity.querySelectorAll('button').forEach((b) => b.addEventListener('click', () => toggleFlag(b.dataset.flag)));
+  el.clipNotes.addEventListener('input', () => updateClip({ notes: el.clipNotes.value }));
+  el.clipReset.addEventListener('click', () => {
+    const name = currentName();
+    if (!name || !state.clips[name]) return;
+    if (state.clips[name].notes && !confirm('Remove this clip\'s annotation, including its notes?')) return;
+    delete state.clips[name];
+    saveClips();
+    renderClip();
+    renderList();
+  });
+  const gotoNextTodo = () => {
+    const i = nextUnannotated(state.current);
+    if (i < 0) return toast('Every clip is annotated');
+    selectVideo(i);
+  };
+
+  function download(filename, text, type) {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([text], { type }));
+    a.download = filename;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  }
+
+  const CLIP_HEADER = ['video_path', 'cat', 'pee', 'poo', 'notes'];
+
+  /** All annotated clips as one CSV: video_path,cat,pee,poo,notes. Unannotated clips are left out. */
+  function exportClipsCsv() {
+    const names = Object.keys(state.clips).sort(byName);
+    if (!names.length) return toast('No annotated clips to export');
+    const lines = names.map((name) => {
+      const c = { ...EMPTY_CLIP, ...state.clips[name] };
+      return [csvField(name), csvField(c.cat || ''), c.pee, c.poo, csvField(c.notes)].join(',');
+    });
+    const header = CLIP_HEADER.map(csvField).join(',');
+    download(`${state.folder || 'clips'}_clips.csv`, [header, ...lines].join('\n') + '\n', 'text/csv');
+    const noCat = names.filter((n) => !state.clips[n].cat).length;
+    toast(`Exported ${names.length} clip${names.length === 1 ? '' : 's'}` + (noCat ? ` (${noCat} without a cat)` : ''));
+  }
+
+  /** Full CSV parser: quoted fields may hold commas, "" and line breaks (notes can be multi-line). */
+  function parseCsv(text) {
+    const rows = [];
+    let row = [], cur = '', q = false;
+    for (let i = 0; i < text.length; i++) {
+      const c = text[i];
+      if (q) {
+        if (c === '"' && text[i + 1] === '"') { cur += '"'; i++; }
+        else if (c === '"') q = false;
+        else cur += c;
+      } else if (c === '"') q = true;
+      else if (c === ',') { row.push(cur); cur = ''; }
+      else if (c === '\n' || c === '\r') {
+        if (c === '\r' && text[i + 1] === '\n') i++;
+        row.push(cur); rows.push(row); row = []; cur = '';
+      } else cur += c;
+    }
+    if (cur || row.length) { row.push(cur); rows.push(row); }
+    return rows;
+  }
+
+  /** Load a clips CSV. Clips already annotated in this browser are kept as they are. */
+  async function importClipsCsv(file) {
+    const rows = parseCsv((await file.text()).replace(/^\uFEFF/, ''));
+    if (rows.length && rows[0][0].trim() === 'video_path') rows.shift();
+    const bool = (s) => /^(true|1|yes)$/i.test(String(s).trim());
+    let added = 0, kept = 0;
+    for (const [name, cat, pee, poo, notes] of rows) {
+      const path = (name || '').trim();
+      if (!path) continue;
+      if (state.clips[path]) { kept++; continue; }
+      const k = (cat || '').trim().toLowerCase();
+      state.clips[path] = { cat: CATS.includes(k) ? k : null, pee: bool(pee), poo: bool(poo), notes: notes || '' };
+      added++;
+    }
+    saveClips();
+    renderClip();
+    toast(`Imported ${added} clip${added === 1 ? '' : 's'}` + (kept ? `, kept ${kept} already annotated here` : ''));
+  }
+
+  function setMode(mode) {
+    state.mode = mode;
+    document.body.classList.toggle('clips-mode', mode === 'clips');
+    el.modeSwitch.querySelectorAll('button').forEach((b) => b.classList.toggle('active', b.dataset.mode === mode));
+    try { localStorage.setItem(PREF_MODE_KEY, mode); } catch { /* ignore */ }
+    if (mode === 'clips') state.pendingStart = null;
+    renderList();
+    renderEvents();
+    renderClip();
+    updateTime();
+  }
+  el.modeSwitch.querySelectorAll('button').forEach((b) =>
+    b.addEventListener('click', () => setMode(b.dataset.mode)));
+
   // ---------- CSV export / import ----------
   // Video names are always double-quoted; embedded quotes are escaped as "".
   const csvField = (s) => `"${s.replace(/"/g, '""')}"`;
@@ -667,12 +878,7 @@
     }
     if (!lines.length) return toast('No events to export');
     const header = '"video_name","beg_at","end_at"';
-    const blob = new Blob([[header, ...lines].join('\n') + '\n'], { type: 'text/csv' });
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = `${state.folder || 'annotations'}_events.csv`;
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    download(`${state.folder || 'annotations'}_events.csv`, [header, ...lines].join('\n') + '\n', 'text/csv');
     toast(`Exported ${lines.length} event${lines.length === 1 ? '' : 's'}`);
   }
 
@@ -715,39 +921,46 @@
   }
 
   $('btnOpenFolder').addEventListener('click', openFolder);
-  /** Delete every folder's saved events from localStorage (after confirmation). */
-  function clearAllEvents() {
+  /** Delete every folder's saved annotations of the current mode from localStorage (after confirmation). */
+  function clearAll() {
+    const clips = state.mode === 'clips';
+    const prefix = clips ? CLIP_PREFIX : STORAGE_PREFIX;
+    const what = clips ? 'clip annotation' : 'event';
     const keys = [];
     let count = 0;
     for (let i = 0; i < localStorage.length; i++) {
       const k = localStorage.key(i);
-      if (!k.startsWith(STORAGE_PREFIX)) continue;
+      if (!k.startsWith(prefix)) continue;
       keys.push(k);
-      try { Object.values(JSON.parse(localStorage.getItem(k)) || {}).forEach((l) => (count += l.length)); }
-      catch { /* corrupt entry: still remove it */ }
+      try {
+        const data = JSON.parse(localStorage.getItem(k)) || {};
+        count += clips ? Object.keys(data).length : Object.values(data).reduce((n, l) => n + l.length, 0);
+      } catch { /* corrupt entry: still remove it */ }
     }
     if (!count) {
       keys.forEach((k) => localStorage.removeItem(k));
-      return toast('No saved events to clear');
+      return toast(`No saved ${what}s to clear`);
     }
     const folders = keys.length;
-    if (!confirm(`Delete all ${count} saved event${count === 1 ? '' : 's'} ` +
+    if (!confirm(`Delete all ${count} saved ${what}${count === 1 ? '' : 's'} ` +
       `(${folders} folder${folders === 1 ? '' : 's'}) from this browser?\n\n` +
       'This cannot be undone. Export a CSV first if you need them.')) return;
     keys.forEach((k) => localStorage.removeItem(k));
-    state.annotations = {};
-    state.pendingStart = null;
+    if (clips) state.clips = {};
+    else { state.annotations = {}; state.pendingStart = null; }
     renderList();
     renderEvents();
+    renderClip();
     updateTime();
-    toast('All saved events cleared');
+    toast(`All saved ${what}s cleared`);
   }
 
-  $('btnExport').addEventListener('click', exportCsv);
-  $('btnClear').addEventListener('click', clearAllEvents);
+  $('btnExport').addEventListener('click', () => (state.mode === 'clips' ? exportClipsCsv() : exportCsv()));
+  $('btnClear').addEventListener('click', clearAll);
   $('btnImport').addEventListener('click', () => $('csvInput').click());
   $('csvInput').addEventListener('change', (e) => {
-    if (e.target.files[0]) importCsv(e.target.files[0]);
+    const f = e.target.files[0];
+    if (f) (state.mode === 'clips' ? importClipsCsv(f) : importCsv(f));
     e.target.value = '';
   });
 
@@ -758,6 +971,17 @@
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     const k = e.key;
     const handled = () => e.preventDefault();
+    if (state.mode === 'clips') {
+      switch (k) {
+        case '1': toggleCat('yoru'); break;
+        case '2': toggleCat('asa'); break;
+        case '3': toggleFlag('pee'); break;
+        case '4': toggleFlag('poo'); break;
+        case 'u': case 'U': gotoNextTodo(); break;
+        case '[': case ']': case 's': case 'S': case 'e': case 'E': case 'Escape': return; // event marking is off
+        default: break;
+      }
+    }
     switch (k) {
       case ' ': togglePlay(); handled(); break;
       case 'ArrowLeft': seek(video.currentTime - (e.shiftKey ? 10 : 1)); handled(); break;
@@ -771,6 +995,7 @@
       case '=': case '+': stepRate(1); break;
       case 'n': case 'N': selectVideo(state.current + 1); break;
       case 'p': case 'P': selectVideo(state.current - 1); break;
+      case '1': case '2': case '3': case '4': case 'u': case 'U': if (state.mode === 'clips') break; return;
       default: return;
     }
     // keep focus off buttons so Space doesn't re-trigger the last clicked button
@@ -782,6 +1007,63 @@
     if (e.target.closest('button')) e.target.closest('button').blur();
   });
 
-  window.addEventListener('beforeunload', save);
+  // ---------- resizable panels ----------
+  // Dragging a bar sets the width of the side panel next to it; widths are remembered.
+  const PREF_PANELS_KEY = 'video-annotator-pref:panels';
+  const layoutEl = document.querySelector('.layout');
+  const PANEL_MIN = 180, CENTER_MIN = 320;
+  const panelWidths = {};
+  function setPanelWidth(side, px) {
+    if (px == null) { delete panelWidths[side]; layoutEl.style.removeProperty(`--${side}-w`); }
+    else { panelWidths[side] = Math.round(px); layoutEl.style.setProperty(`--${side}-w`, `${panelWidths[side]}px`); }
+  }
+  try {
+    const saved = JSON.parse(localStorage.getItem(PREF_PANELS_KEY)) || {};
+    ['left', 'right'].forEach((side) => { if (saved[side] > 0) setPanelWidth(side, saved[side]); });
+  } catch { /* ignore */ }
+  const savePanels = () => { try { localStorage.setItem(PREF_PANELS_KEY, JSON.stringify(panelWidths)); } catch { /* ignore */ } };
+
+  document.querySelectorAll('.gutter').forEach((g) => {
+    const side = g.dataset.side;
+    let drag = null;
+    g.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      const otherEl = side === 'left'
+        ? g.nextElementSibling.nextElementSibling // right gutter
+        : layoutEl.querySelector('.gutter[data-side=left]');
+      const box = layoutEl.getBoundingClientRect();
+      const pad = parseFloat(getComputedStyle(layoutEl).paddingLeft) || 0;
+      // width the other side panel currently takes, so the player never gets squeezed below its minimum
+      const otherW = side === 'left'
+        ? box.right - pad - otherEl.getBoundingClientRect().right
+        : otherEl.getBoundingClientRect().left - box.left - pad;
+      drag = { box, pad, max: box.width - 2 * pad - otherW - CENTER_MIN - 2 * (8 + 4) };
+      g.setPointerCapture(e.pointerId);
+      g.classList.add('dragging');
+      document.body.classList.add('resizing');
+    });
+    g.addEventListener('pointermove', (e) => {
+      if (!drag) return;
+      const { box, pad, max } = drag;
+      const raw = side === 'left' ? e.clientX - box.left - pad - 5 : box.right - pad - e.clientX - 5;
+      setPanelWidth(side, Math.max(PANEL_MIN, Math.min(max, raw)));
+      updateTime(); // timebars re-measure their width (tick labels)
+    });
+    const end = () => {
+      if (!drag) return;
+      drag = null;
+      g.classList.remove('dragging');
+      document.body.classList.remove('resizing');
+      savePanels();
+      updateTime();
+    };
+    g.addEventListener('pointerup', end);
+    g.addEventListener('pointercancel', end);
+    g.addEventListener('dblclick', () => { setPanelWidth(side, null); savePanels(); updateTime(); });
+  });
+
+  window.addEventListener('beforeunload', () => { save(); saveClips(); });
+  try { if (localStorage.getItem(PREF_MODE_KEY) === 'clips') setMode('clips'); } catch { /* ignore */ }
+  renderClip();
   updateTime();
 })();

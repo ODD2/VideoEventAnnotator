@@ -13,6 +13,7 @@
 }
 
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 
 /* No text caret / selection on non-editable UI (buttons, bars, labels) */
 body { caret-color: transparent; }
@@ -67,13 +68,21 @@ input[type="search"], input.t {
   background: var(--panel);
 }
 .topbar h1 { font-size: 16px; margin: 0; }
+.topbar-left { display: flex; align-items: center; gap: 14px; }
+.mode-seg button { padding: 4px 12px; font-size: 13px; }
+
+/* mode switch: show only the controls of the active mode */
+body.clips-mode .events-only, body:not(.clips-mode) .clips-only { display: none !important; }
 .topbar-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 
 /* ---------- layout ---------- */
 .layout {
   display: grid;
-  grid-template-columns: 260px 1fr 380px;
-  gap: 12px;
+  /* panel | bar | player | bar | panel. The side widths are set by dragging the bars; minmax lets
+     them shrink (down to 180px) before the player drops below 320px when the window is narrow. */
+  grid-template-columns:
+    minmax(180px, var(--left-w, 260px)) 8px minmax(320px, 1fr) 8px minmax(180px, var(--right-w, 380px));
+  gap: 12px 2px;
   padding: 12px;
   height: calc(100% - 53px);
 }
@@ -83,17 +92,23 @@ input[type="search"], input.t {
   border-radius: 8px;
   padding: 10px;
   min-height: 0;
+  /* grid items default to min-width: auto, i.e. "never narrower than my widest unbreakable
+     content", so a row of nowrap buttons used to push past a narrowed side column */
+  min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 8px;
 }
 .panel-head {
   display: flex;
+  flex-wrap: wrap; /* controls drop to a second line instead of overflowing */
   justify-content: space-between;
-  gap: 8px;
+  gap: 6px 8px;
   font-weight: 600;
 }
-#folderName { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#folderName { flex: 1 1 60px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#videoCount { white-space: nowrap; }
+.fold-actions > .muted { align-self: center; font-size: 12px; margin-right: 2px; }
 
 /* ---------- video list ---------- */
 .video-list {
@@ -115,6 +130,24 @@ input[type="search"], input.t {
 }
 .video-list li:hover { background: var(--panel-2); }
 .video-list li.selected { background: var(--accent); color: #fff; }
+.video-list li { flex-wrap: wrap; row-gap: 4px; }
+.video-list li > span:first-child { flex: 1; min-width: 0; }
+
+/* Annotate mode: second row of tags under an annotated clip */
+.tags { flex-basis: 100%; display: flex; flex-wrap: wrap; gap: 4px; }
+.tag {
+  font-size: 11px;
+  line-height: 16px;
+  padding: 0 7px;
+  border-radius: 9px;
+  border: 1px solid transparent;
+  word-break: normal;
+}
+.tag.cat { background: #3a4252; color: var(--text); }
+.tag.no-cat { background: var(--event-active); color: #000; }
+.tag.pee { background: #e8c547; color: #1d1a0a; }
+.tag.poo { background: #9a6a3c; color: #fff; }
+.tag.notes { border-color: currentColor; opacity: .8; }
 .badge {
   flex-shrink: 0;
   font-size: 11px;
@@ -291,7 +324,7 @@ button.end { background: var(--end); border-color: var(--end); color: #fff; font
 .seg button:last-child { border-radius: 0 6px 6px 0; border-left: none; }
 .panel-head { align-items: center; }
 
-.fold-actions { display: flex; gap: 4px; }
+.fold-actions { display: flex; flex-wrap: wrap; gap: 4px; }
 .fold-actions button { padding: 2px 8px; font-size: 12px; }
 
 /* folding groups in the All videos view */
@@ -323,6 +356,42 @@ kbd {
   font-size: 11px;
 }
 
+/* ---------- clips mode panel ---------- */
+.clip-panel { overflow-y: auto; }
+/* pin the description and shortcuts to the bottom of the panel, as in the Events panel */
+.clip-panel > .hint { margin-top: auto; }
+.clip-form { display: flex; flex-direction: column; gap: 12px; padding: 4px 2px; }
+.field { display: flex; flex-direction: column; gap: 6px; }
+.field-label { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }
+.cat-seg button { flex: 1; padding: 8px 10px; font-size: 14px; font-weight: 600; }
+.cat-seg button kbd, .act kbd { margin-left: 4px; }
+.cat-seg button.active kbd, .act.on kbd { background: rgba(0,0,0,.25); border-color: transparent; color: inherit; }
+
+/* activity toggles: grey when off, coloured when on */
+.activity { display: flex; gap: 6px; }
+.act { flex: 1; padding: 8px 10px; font-size: 14px; font-weight: 600; color: var(--muted); }
+.act::before { content: "○ "; }
+.act.on::before { content: "● "; }
+.act.pee.on { background: #e8c547; border-color: #e8c547; color: #1d1a0a; }
+.act.poo.on { background: #9a6a3c; border-color: #9a6a3c; color: #fff; }
+.act.pee:hover { border-color: #e8c547; }
+.act.poo:hover { border-color: #9a6a3c; }
+.notes textarea {
+  background: var(--panel-2);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 6px 8px;
+  font: inherit;
+  resize: vertical;
+  min-height: 80px;
+}
+.notes textarea:focus { outline: none; border-color: var(--accent); }
+.clip-status { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 13px; }
+.clip-status .warn { color: #ffb800; }
+.clip-status button { padding: 3px 10px; font-size: 12px; }
+code { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 11px; }
+
 /* ---------- toast ---------- */
 .toast {
   position: fixed;
@@ -336,8 +405,33 @@ kbd {
   z-index: 10;
 }
 
+/* ---------- resize bars between the panels ---------- */
+.gutter {
+  position: relative;
+  cursor: col-resize;
+  touch-action: none;
+  user-select: none;
+  border-radius: 4px;
+}
+.gutter::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 2px;
+  height: 36px;
+  transform: translate(-50%, -50%);
+  border-radius: 1px;
+  background: var(--border);
+}
+.gutter:hover, .gutter.dragging { background: rgba(79, 140, 255, 0.15); }
+.gutter:hover::after, .gutter.dragging::after { background: var(--accent); height: 60px; }
+body.resizing { cursor: col-resize; user-select: none; }
+body.resizing video { pointer-events: none; }
+
 @media (max-width: 1000px) {
   .layout { grid-template-columns: 1fr; height: auto; }
+  .gutter { display: none; }
   .video-list { max-height: 200px; }
   .video-wrap { min-height: 260px; }
 }

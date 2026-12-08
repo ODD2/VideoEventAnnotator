@@ -1,7 +1,10 @@
 # Video Annotator
 
-A browser-based tool for marking time intervals (events) in videos and exporting them to CSV.
+A browser-based tool for marking time intervals (events) in videos and exporting them to CSV,
+and for labelling pre-cut cat-activity clips and exporting the labels to CSV.
 It's plain HTML/CSS/JavaScript with no dependencies and no build step.
+
+The **Events / Annotate** switch in the top bar picks the mode. The choice is remembered.
 
 ## Getting started
 
@@ -18,6 +21,10 @@ Firefox and Safari work too. They don't support the folder-picker API, so the ap
 to the browser's standard folder upload dialog.
 
 ## Workflow
+
+The three panels (video list, player, events / annotation form) are separated by thin bars.
+Drag a bar to make the panel beside it wider or narrower; double-click it to reset. The widths are
+remembered.
 
 1. **📁 Open folder**: pick a folder. Videos in it and all its subfolders are listed on the left.
 2. **Pick a video** from the list (use the filter box to search). It loads in the center.
@@ -41,6 +48,57 @@ to the browser's standard folder upload dialog.
      video and plays from the event's start, and **Open** loads a video without playing it.
      Its times can be edited and deleted too, but ⇤ / ⇥ only work on the current video.
 6. **⬇ Export CSV** downloads `<folder>_events.csv` with the events for all videos.
+
+## Annotate mode
+
+Use this mode on a folder of clips that were already cut to contain cat activity events.
+Each clip gets one annotation:
+
+| Field | Values |
+| --- | --- |
+| Cat | `yoru` or `asa` (click the selected one again to unset) |
+| Activity: Pee | on / off toggle button (yellow when on) |
+| Activity: Poo | on / off toggle button (brown when on) |
+| Notes | free text |
+
+1. Switch to **Annotate** and **📁 Open folder** with the clips. The first clip without an annotation loads.
+2. Watch the clip (the timelines and playback controls work as in Events mode) and set the fields
+   in the right-hand panel. Every change is saved straight away. A clip counts as annotated as soon
+   as any field is set. **Reset** removes the annotation.
+3. Press `U` to jump to the next clip still to do (`N` / `P` for next / previous). The panel shows
+   `done / total`. In the video list, a second row of tags under each annotated clip shows its
+   cat, `pee` / `poo` and `notes` (hover it to read the notes). **Expand** / **Collapse** under the
+   filter box show or hide the tags.
+4. **⬇ Export CSV** downloads `<folder>_clips.csv` with one row per annotated clip.
+   Clips without an annotation are left out.
+5. **Import CSV** (while in Annotate mode) loads such a file back, for example on another machine.
+   Clips that already have an annotation in this browser are kept as they are.
+
+### Annotate CSV format
+
+```csv
+"video_path","cat","pee","poo","notes"
+"day1/clip_001.mp4","yoru",true,false,"litter box 2"
+"day1/clip_002.mp4","",false,true,""
+```
+
+- `video_path` is the clip's path relative to the opened folder.
+- `cat` is `yoru`, `asa`, or empty if not chosen.
+- `pee` / `poo` are `true` or `false`.
+- Text fields are always double-quoted (`"` written as `""`). Notes may contain commas and line breaks.
+
+### Annotate mode shortcuts
+
+| Key | Action |
+| --- | --- |
+| `1` / `2` | Cat: Yoru / Asa (again to unset) |
+| `3` / `4` | Toggle pee / poo |
+| `U` | Next unannotated clip |
+| `N` / `P` | Next / previous clip |
+
+Playback shortcuts (`Space`, arrows, `,` `.`, `-` `=`) work as in Events mode. The **Mark start / Mark end**
+row stays on screen but is disabled (kept for future event types in clips), and event marking
+(`[` `]` `S` `E` `Esc`) is off.
 
 ## CSV format
 
@@ -66,10 +124,13 @@ to the browser's standard folder upload dialog.
 
 - **🗑 Clear all** deletes the saved events for every folder from this browser, after asking you to
   confirm. It can't be undone, so export a CSV first if you need the events.
+  In Annotate mode it deletes the saved clip annotations instead.
 
 Local storage is per browser and per site. Export the CSV regularly as your real backup.
 
 ## Keyboard shortcuts
+
+Events mode (see [Annotate mode shortcuts](#annotate-mode-shortcuts) for the other mode):
 
 | Key | Action |
 | --- | --- |
@@ -102,3 +163,6 @@ Shortcuts don't fire while you're typing in a text field.
 | `index.html` | Page layout |
 | `style.css` | Styles |
 | `app.js` | All application logic |
+
+After changing `app.js` or `style.css`, bump the `?v=` number on their links in `index.html` so
+browsers load the new files instead of a cached copy.

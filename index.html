@@ -1,22 +1,33 @@
 <!doctype html>
 <html lang="en">
+
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Video Annotator</title>
-  <link rel="stylesheet" href="style.css" />
+  <link rel="stylesheet" href="style.css?v=12" />
 </head>
+
 <body>
   <header class="topbar">
-    <h1>Video Annotator</h1>
+    <div class="topbar-left">
+      <h1>Video Annotator</h1>
+      <div class="seg mode-seg" id="modeSwitch" role="group" aria-label="Annotation mode">
+        <button data-mode="events" class="active"
+          title="Mark event intervals in long videos, export CSV">Events</button>
+        <button data-mode="clips" title="Label pre-cut cat-activity clips, export one CSV">Annotate</button>
+      </div>
+    </div>
     <div class="topbar-actions">
       <button id="btnOpenFolder" class="primary">📁 Open folder</button>
       <!-- Fallback for browsers without the File System Access API -->
       <input id="folderInput" type="file" webkitdirectory directory multiple hidden />
-      <button id="btnImport" title="Load previously exported CSV">Import CSV</button>
-      <button id="btnClear" class="danger" title="Delete all events saved in this browser, for every folder">🗑 Clear all</button>
+      <button id="btnImport" title="Load a previously exported CSV of the current mode">Import CSV</button>
+      <button id="btnClear" class="danger"
+        title="Delete all annotations of the current mode saved in this browser, for every folder">🗑 Clear all</button>
       <input id="csvInput" type="file" accept=".csv,text/csv" hidden />
-      <button id="btnExport" class="primary">⬇ Export CSV</button>
+      <button id="btnExport" class="primary" title="Download the current mode's annotations as one CSV">⬇ Export
+        CSV</button>
     </div>
   </header>
 
@@ -28,8 +39,15 @@
         <span id="videoCount" class="muted"></span>
       </div>
       <input id="filter" type="search" placeholder="Filter videos…" />
+      <div class="fold-actions clips-only" id="tagActions">
+        <span class="muted">Tags</span>
+        <button data-tags="open" title="Show the annotation tags under every clip">Expand</button>
+        <button data-tags="close" title="Hide the annotation tags under every clip">Collapse</button>
+      </div>
       <ul id="videoList" class="video-list"></ul>
     </aside>
+
+    <div class="gutter" data-side="left" title="Drag to resize · double-click to reset"></div>
 
     <!-- Center: player -->
     <section class="panel center">
@@ -91,8 +109,10 @@
       </div>
     </section>
 
+    <div class="gutter" data-side="right" title="Drag to resize · double-click to reset"></div>
+
     <!-- Right: events of the current video, or of every video in the folder -->
-    <aside class="panel events">
+    <aside class="panel events events-only">
       <div class="panel-head">
         <span>Events <span id="eventCount" class="muted"></span></span>
         <div class="seg" id="eventsView" role="group" aria-label="Events shown">
@@ -123,9 +143,61 @@
         </ul>
       </details>
     </aside>
+
+    <!-- Right (Annotate mode): labels for the current clip -->
+    <aside class="panel clip-panel clips-only">
+      <div class="panel-head">
+        <span>Annotation</span>
+        <span id="clipProgress" class="muted"></span>
+      </div>
+      <p id="clipEmpty" class="empty muted">Pick a clip from the list.</p>
+      <div id="clipForm" class="clip-form">
+        <div class="field">
+          <span class="field-label">Cat</span>
+          <div class="seg cat-seg" id="catSeg" role="group" aria-label="Cat">
+            <button type="button" data-cat="yoru">Yoru <kbd>1</kbd></button>
+            <button type="button" data-cat="asa">Asa <kbd>2</kbd></button>
+          </div>
+        </div>
+        <div class="field">
+          <span class="field-label">Activity</span>
+          <div class="activity" id="activity" role="group" aria-label="Activity">
+            <button type="button" class="act pee" data-flag="pee" aria-pressed="false" title="Toggle pee (3)">Pee
+              <kbd>3</kbd></button>
+            <button type="button" class="act poo" data-flag="poo" aria-pressed="false" title="Toggle poo (4)">Poo
+              <kbd>4</kbd></button>
+          </div>
+        </div>
+        <label class="field notes">
+          <span class="field-label">Notes</span>
+          <textarea id="clipNotes" rows="6" placeholder="Anything worth noting about this clip…"></textarea>
+        </label>
+        <div class="clip-status">
+          <span id="clipStatus" class="muted"></span>
+          <button type="button" id="clipReset" class="danger" title="Remove this clip's annotation">Reset</button>
+        </div>
+      </div>
+      <div class="hint muted">
+        Changes save automatically in this browser.
+        <b>⬇ Export CSV</b> downloads one file with every
+        annotated clip;
+        <b>Import CSV</b> loads one back.
+      </div>
+      <details class="shortcuts">
+        <summary>Keyboard shortcuts</summary>
+        <ul>
+          <li><kbd>1</kbd>/<kbd>2</kbd> Cat: Yoru / Asa (again to unset)</li>
+          <li><kbd>3</kbd>/<kbd>4</kbd> Activity: toggle Pee / Poo</li>
+          <li><kbd>N</kbd>/<kbd>P</kbd> next / previous clip, <kbd>U</kbd> next unannotated</li>
+          <li><kbd>Space</kbd> play / pause, <kbd>←</kbd>/<kbd>→</kbd> ±1s, <kbd>,</kbd>/<kbd>.</kbd> frame</li>
+          <li><kbd>-</kbd>/<kbd>=</kbd> slower / faster</li>
+        </ul>
+      </details>
+    </aside>
   </main>
 
   <div id="toast" class="toast" hidden></div>
-  <script src="app.js"></script>
+  <script src="app.js?v=12"></script>
 </body>
+
 </html>
